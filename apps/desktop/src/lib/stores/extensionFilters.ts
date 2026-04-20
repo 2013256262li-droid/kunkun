@@ -1,6 +1,5 @@
 import { Store } from "@tauri-store/svelte"
-import { get, writable } from "svelte/store"
-import * as v from "valibot"
+import { get } from "svelte/store"
 
 export const ExtensionStatusFilterEnum = {
 	All: "all",
@@ -18,19 +17,11 @@ export const ExtensionTypeFilterEnum = {
 
 export type ExtensionTypeFilter = (typeof ExtensionTypeFilterEnum)[keyof typeof ExtensionTypeFilterEnum]
 
-const ExtensionFiltersSchema = v.object({
-	searchTerm: v.optional(v.string(), ""),
-	statusFilter: v.optional(
-		v.picklist(Object.values(ExtensionStatusFilterEnum)),
-		ExtensionStatusFilterEnum.All
-	),
-	typeFilter: v.optional(
-		v.picklist(Object.values(ExtensionTypeFilterEnum)),
-		ExtensionTypeFilterEnum.All
-	)
-})
-
-export type ExtensionFiltersState = v.InferOutput<typeof ExtensionFiltersSchema>
+export type ExtensionFiltersState = {
+	searchTerm: string
+	statusFilter: ExtensionStatusFilter
+	typeFilter: ExtensionTypeFilter
+}
 
 export const defaultExtensionFilters: ExtensionFiltersState = {
 	searchTerm: "",

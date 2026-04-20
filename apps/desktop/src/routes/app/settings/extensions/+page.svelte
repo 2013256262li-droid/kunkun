@@ -17,8 +17,18 @@
 	import { PermissionInspector } from "@kksh/ui/extension"
 	import { cn } from "@kksh/ui/utils"
 	import { error as logError } from "@tauri-apps/plugin-log"
-	import { SearchIcon, TrashIcon, XIcon } from "lucide-svelte"
-	import { onMount } from "svelte"
+	import {
+		AlertCircleIcon,
+		CheckCircleIcon,
+		Loader2Icon,
+		PackageIcon,
+		RefreshCwIcon,
+		SearchIcon,
+		TrashIcon,
+		XIcon,
+		XCircleIcon
+	} from "lucide-svelte"
+	import { onMount, tick } from "svelte"
 	import { toast } from "svelte-sonner"
 	import { derived, get } from "svelte/store"
 
@@ -27,13 +37,29 @@
 	let loading = $state(true)
 	let loadError = $state<string | null>(null)
 	let selectedExt = $state<ExtPackageJsonExtra | null>(null)
+	let filtersInitialized = $state(false)
+	let lastAction = $state<{ type: string; extName: string } | null>(null)
 
 	let searchInput = $state("")
+
+	const statusFilterOptions = [
+		{ value: ExtensionStatusFilterEnum.All, label: "All", icon: PackageIcon },
+		{ value: ExtensionStatusFilterEnum.Enabled, label: "Enabled", icon: CheckCircleIcon },
+		{ value: ExtensionStatusFilterEnum.Disabled, label: "Disabled", icon: XCircleIcon }
+	]
+
+	const typeFilterOptions = [
+		{ value: ExtensionTypeFilterEnum.All, label: "All Types" },
+		{ value: ExtensionTypeFilterEnum.Store, label: "Store Extensions" },
+		{ value: ExtensionTypeFilterEnum.Dev, label: "Dev Extensions" }
+	]
 
 	onMount(async () => {
 		try {
 			await extensionFilters.init()
+			filtersInitialized = true
 			searchInput = $extensionFilters.searchTerm
+			await tick()
 			loading = false
 		} catch (err) {
 			loadError = err instanceof Error ? err.message : "Failed to initialize"
@@ -42,20 +68,10 @@
 	})
 
 	$effect(() => {
-		extensionFilters.setSearchTerm(searchInput)
+		if (filtersInitialized) {
+			extensionFilters.setSearchTerm(searchInput)
+		}
 	})
-
-	const statusFilterOptions = [
-		{ value: ExtensionStatusFilterEnum.All, label: "All" },
-		{ value: ExtensionStatusFilterEnum.Enabled, label: "Enabled" },
-		{ value: ExtensionStatusFilterEnum.Disabled, label: "Disabled" }
-	]
-
-	const typeFilterOptions = [
-		{ value: ExtensionTypeFilterEnum.All, label: "All Types" },
-		{ value: ExtensionTypeFilterEnum.Store, label: "Store Extensions" },
-		{ value: ExtensionTypeFilterEnum.Dev, label: "Dev Extensions" }
-	]
 
 	const allExtensions = derived(
 		[installedStoreExts, devStoreExts],
@@ -109,14 +125,50 @@
 		return "Extension"
 	}
 
+	function getActiveFilterLabel() {
+		const parts = []
+		if ($extensionFilters.statusFilter !== ExtensionStatusFilterEnum.All) {
+			parts.push(
+				statusFilterOptions.find((o) => o.value === $extensionFilters.statusFilter)?.label ?? ""
+			)
+		}
+		if ($extensionFilters.typeFilter !== ExtensionTypeFilterEnum.All) {
+			parts.push(
+				typeFilterOptions.find((o) => o.value === $extensionFilters.typeFilter)?.label ?? ""
+			)
+		}
+		if ($extensionFilters.searchTerm) {
+			parts.push(`"${$extensionFilters.searchTerm}"`)
+		}
+		return parts.join(", ") || "None"
+	}
+
 	async function onToggle(ext: ExtPackageJsonExtra) {
 		const identifier = ext.kunkun.identifier
 		toggling = identifier
+		const wasEnabled = ext.enabled ?? true
+		const extName = ext.kunkun.name
+
 		try {
 			await extensions.toggleExtension(identifier)
-			toast.success(
-				`${ext.kunkun.name} ${(ext.enabled ?? true) ? "disabled" : "enabled"}`
-			)
+			lastAction = {
+				type: wasEnabled ? "disabled" : "enabled",
+				extName
+			}
+
+			const actionText = wasEnabled ? "disabled" : "enabled"
+			const commandText = wasEnabled
+				? "Its commands are now hidden from search."
+				: "Its commands are now available in search."
+
+			toast.success(`${extName} ${actionText}`, {
+				description: commandText,
+				duration: 4000
+			})
+
+			setTimeout(() => {
+				lastAction = null
+			}, 3000)
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "Unknown error"
 			toast.error("Failed to toggle extension", { description: msg })
@@ -138,7 +190,9 @@
 
 		return uninstallFunc(identifier)
 			.then((uninstalledExt) => {
-				toast.success(`${uninstalledExt.name} Uninstalled`)
+				toast.success(`${uninstalledExt.name} Uninstalled`, {
+					description: "Extension has been removed from your system."
+				})
 				if (selectedExt?.kunkun.identifier === identifier) {
 					selectedExt = null
 				}
@@ -156,12 +210,64 @@
 	function clearSearch() {
 		searchInput = ""
 	}
+
+	function clearAllFilters() {
+		clearSearch()
+		extensionFilters.reset()
+		toast.info("Filters cleared", {
+			description: "Showing all extensions"
+		})
+	}
+
+	async function retryLoad() {
+		loading = true
+		loadError = null
+		try {
+			await extensions.init()
+			await extensionFilters.init()
+			searchInput = $extensionFilters.searchTerm
+		} catch (err) {
+			loadError = err instanceof Error ? err.message : "Failed to reload"
+		} finally {
+			loading = false
+		}
+	}
 </script>
 
 <main class="container flex flex-col gap-4">
-	<h1 class="text-2xl font-bold">{m.settings_extensions_title()}</h1>
+	<div class="flex items-center justify-between">
+		<h1 class="text-2xl font-bold">{m.settings_extensions_title()}</h1>
+		<Button
+			variant="ghost"
+			size="sm"
+			onclick={retryLoad}
+			disabled={loading}
+			class="gap-2"
+		>
+			<RefreshCwIcon class={cn("h-4 w-4", loading && "animate-spin")} />
+			<span class="hidden sm:inline">Refresh</span>
+		</Button>
+	</div>
 
-	<div class="flex flex-col gap-4 sm:flex-row sm:items-center">
+	{#if lastAction}
+		<div
+			class="flex items-center gap-3 rounded-lg border border-green-200 bg-green-50 p-3 text-sm text-green-800 dark:border-green-900 dark:bg-green-950/30 dark:text-green-400"
+		>
+			{#if lastAction.type === "enabled"}
+				<CheckCircleIcon class="h-5 w-5 text-green-500" />
+			{:else}
+				<XCircleIcon class="h-5 w-5 text-orange-500" />
+			{/if}
+			<span>
+				<strong>{lastAction.extName}</strong>
+				{lastAction.type === "enabled"
+					? " is now enabled - its commands will appear in search results."
+					: " is now disabled - its commands are hidden from search results."}
+			</span>
+		</div>
+	{/if}
+
+	<div class="flex flex-col gap-3 sm:flex-row sm:items-center">
 		<div class="relative flex-1">
 			<SearchIcon class="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
 			<Input
@@ -187,13 +293,26 @@
 			}}
 		>
 			<Select.Trigger class="w-full sm:w-36">
-				{statusFilterOptions.find((o) => o.value === $extensionFilters.statusFilter)?.label ??
-					"Status"}
+				<div class="flex items-center gap-2">
+					{@const StatusIcon =
+						statusFilterOptions.find((o) => o.value === $extensionFilters.statusFilter)
+							?.icon ?? PackageIcon}
+					<StatusIcon class="h-4 w-4" />
+					<span>
+						{statusFilterOptions.find((o) => o.value === $extensionFilters.statusFilter)?.label ??
+							"Status"}
+					</span>
+				</div>
 			</Select.Trigger>
 			<Select.Content>
 				<Select.Group>
 					{#each statusFilterOptions as option}
-						<Select.Item value={option.value} label={option.value}>{option.label}</Select.Item>
+						<Select.Item value={option.value} label={option.value}>
+							<div class="flex items-center gap-2">
+								<option.icon class="h-4 w-4" />
+								<span>{option.label}</span>
+							</div>
+						</Select.Item>
 					{/each}
 				</Select.Group>
 			</Select.Content>
@@ -207,8 +326,7 @@
 			}}
 		>
 			<Select.Trigger class="w-full sm:w-44">
-				{typeFilterOptions.find((o) => o.value === $extensionFilters.typeFilter)?.label ??
-					"Type"}
+				{typeFilterOptions.find((o) => o.value === $extensionFilters.typeFilter)?.label ?? "Type"}
 			</Select.Trigger>
 			<Select.Content>
 				<Select.Group>
@@ -220,50 +338,79 @@
 		</Select.Root>
 	</div>
 
+	{#if ($extensionFilters.statusFilter !== ExtensionStatusFilterEnum.All ||
+		$extensionFilters.typeFilter !== ExtensionTypeFilterEnum.All ||
+		$extensionFilters.searchTerm) &&
+		!loading &&
+		!loadError}
+		<div class="flex items-center justify-between rounded-lg border bg-muted/30 px-4 py-2 text-sm">
+			<div class="flex items-center gap-2">
+				<span class="text-muted-foreground">Active filters:</span>
+				<span class="font-medium">{getActiveFilterLabel()}</span>
+			</div>
+			<Button
+				variant="ghost"
+				size="sm"
+				onclick={clearAllFilters}
+				class="h-7 px-2 text-xs"
+			>
+				Clear all
+			</Button>
+		</div>
+	{/if}
+
 	{#if loading}
-		<div class="flex h-64 items-center justify-center">
-			<div class="text-muted-foreground">Loading extensions...</div>
+		<div class="flex h-80 flex-col items-center justify-center gap-4">
+			<div class="relative">
+				<Loader2Icon class="h-12 w-12 animate-spin text-primary" />
+			</div>
+			<div class="text-lg font-medium">Loading extensions...</div>
+			<div class="text-sm text-muted-foreground">
+				Please wait while we fetch your installed extensions
+			</div>
 		</div>
 	{:else if loadError}
-		<div class="flex h-64 flex-col items-center justify-center gap-4">
-			<div class="text-destructive">Failed to load extensions</div>
-			<div class="text-muted-foreground text-sm">{loadError}</div>
-			<Button
-				variant="outline"
-				onclick={async () => {
-					loading = true
-					loadError = null
-					try {
-						await extensions.init()
-					} catch (err) {
-						loadError = err instanceof Error ? err.message : "Failed to reload"
-					} finally {
-						loading = false
-					}
-				}}
-			>
-				Retry
+		<div class="flex h-80 flex-col items-center justify-center gap-6 rounded-lg border border-destructive/50 bg-destructive/5 p-6">
+			<div class="rounded-full bg-destructive/10 p-4">
+				<AlertCircleIcon class="h-10 w-10 text-destructive" />
+			</div>
+			<div class="flex flex-col items-center gap-2">
+				<div class="text-xl font-semibold text-destructive">Failed to load extensions</div>
+				<div class="max-w-md text-center text-sm text-muted-foreground">{loadError}</div>
+			</div>
+			<Button variant="destructive" onclick={retryLoad} class="gap-2">
+				<RefreshCwIcon class="h-4 w-4" />
+				Try Again
 			</Button>
 		</div>
 	{:else if $filteredExtensions.length === 0}
-		<div class="flex h-64 flex-col items-center justify-center gap-4">
-			<div class="text-muted-foreground">
-				{#if searchInput || $extensionFilters.statusFilter !== ExtensionStatusFilterEnum.All || $extensionFilters.typeFilter !== ExtensionTypeFilterEnum.All}
-					No extensions match your search or filter criteria.
-				{:else}
-					No extensions installed yet.
-				{/if}
-			</div>
-			{#if searchInput || $extensionFilters.statusFilter !== ExtensionStatusFilterEnum.All || $extensionFilters.typeFilter !== ExtensionTypeFilterEnum.All}
-				<Button
-					variant="outline"
-					onclick={() => {
-						clearSearch()
-						extensionFilters.reset()
-					}}
-				>
+		<div class="flex h-80 flex-col items-center justify-center gap-6 rounded-lg border-2 border-dashed p-8">
+			{#if searchInput ||
+				$extensionFilters.statusFilter !== ExtensionStatusFilterEnum.All ||
+				$extensionFilters.typeFilter !== ExtensionTypeFilterEnum.All}
+				<div class="rounded-full bg-muted p-4">
+					<SearchIcon class="h-10 w-10 text-muted-foreground" />
+				</div>
+				<div class="flex flex-col items-center gap-2">
+					<div class="text-xl font-semibold">No matches found</div>
+					<div class="max-w-md text-center text-sm text-muted-foreground">
+						No extensions match your search or filter criteria. Try adjusting your filters or search term.
+					</div>
+				</div>
+				<Button variant="outline" onclick={clearAllFilters} class="gap-2">
+					<XIcon class="h-4 w-4" />
 					Clear Filters
 				</Button>
+			{:else}
+				<div class="rounded-full bg-muted p-4">
+					<PackageIcon class="h-10 w-10 text-muted-foreground" />
+				</div>
+				<div class="flex flex-col items-center gap-2">
+					<div class="text-xl font-semibold">No extensions installed</div>
+					<div class="max-w-md text-center text-sm text-muted-foreground">
+						You haven't installed any extensions yet. Visit the extension store to discover and install extensions.
+					</div>
+				</div>
 			{/if}
 		</div>
 	{:else}
@@ -272,65 +419,107 @@
 				<Table.Root>
 					<Table.Header>
 						<Table.Row>
-							<Table.Head>{m.settings_extensions_table_col_name()}</Table.Head>
-							<Table.Head class="hidden sm:table-cell">{m.settings_extensions_table_col_identifier()}</Table.Head>
+							<Table.Head class="w-64">
+								<div class="flex items-center gap-2">
+									<span>{m.settings_extensions_table_col_name()}</span>
+									<span class="text-xs text-muted-foreground">({$filteredExtensions.length})</span>
+								</div>
+							</Table.Head>
+							<Table.Head class="hidden sm:table-cell">
+								{m.settings_extensions_table_col_identifier()}
+							</Table.Head>
 							<Table.Head class="hidden md:table-cell">{m.settings_extensions_table_col_type()}</Table.Head>
 							<Table.Head class="hidden lg:table-cell">{m.settings_extensions_table_col_version()}</Table.Head>
-							<Table.Head class="text-center">Status</Table.Head>
-							<Table.Head class="text-center">{m.settings_extensions_table_col_uninstall()}</Table.Head>
+							<Table.Head class="w-20 text-center">Status</Table.Head>
+							<Table.Head class="w-20 text-center">
+								{m.settings_extensions_table_col_uninstall()}
+							</Table.Head>
 						</Table.Row>
 					</Table.Header>
 					<Table.Body>
 						{#each $filteredExtensions as ext (ext.kunkun.identifier + ext.extPath)}
 							<Table.Row
-								class={cn("cursor-pointer transition-colors", {
-									"bg-muted": selectedExt?.kunkun.identifier === ext.kunkun.identifier
-								})}
-								onclick={() => (selectedExt = selectedExt?.kunkun.identifier === ext.kunkun.identifier ? null : ext)}
+								class={cn(
+									"cursor-pointer transition-all",
+									{
+										"bg-muted": selectedExt?.kunkun.identifier === ext.kunkun.identifier,
+										"opacity-60": !(ext.enabled ?? true)
+									}
+								)}
+								onclick={() =>
+									(selectedExt =
+										selectedExt?.kunkun.identifier === ext.kunkun.identifier ? null : ext)}
 							>
 								<Table.Cell class="font-medium">
-									<div class="flex items-center gap-2">
-										<span class={cn("font-medium", { "opacity-50": !(ext.enabled ?? true) })}>
-											{ext.kunkun.name}
-										</span>
-										{#if getExtType(ext) === "Dev Extension"}
-											<Badge variant="outline" class="text-xs">Dev</Badge>
+									<div class="flex flex-col gap-1">
+										<div class="flex items-center gap-2">
+											<span class={cn("font-medium", { "line-through": !(ext.enabled ?? true) })}>
+												{ext.kunkun.name}
+											</span>
+											{#if getExtType(ext) === "Dev Extension"}
+												<Badge
+													variant="outline"
+													class="border-dashed bg-muted/50 text-xs"
+												>
+													Dev
+												</Badge>
+											{/if}
+											{#if !(ext.enabled ?? true)}
+												<Badge variant="secondary" class="text-xs">Disabled</Badge>
+											{/if}
+										</div>
+										{#if ext.kunkun.shortDescription}
+											<small class="text-muted-foreground line-clamp-1">
+												{ext.kunkun.shortDescription}
+											</small>
 										{/if}
-									</div>
-									<div class="sm:hidden">
-										<small class="text-muted-foreground font-mono text-xs"
-											>{ext.kunkun.identifier}</small
-										>
+										<div class="sm:hidden">
+											<small class="text-muted-foreground font-mono text-xs"
+												>{ext.kunkun.identifier}</small
+											>
+										</div>
 									</div>
 								</Table.Cell>
 								<Table.Cell class="hidden sm:table-cell">
 									<span class="text-muted-foreground font-mono text-sm">{ext.kunkun.identifier}</span>
 								</Table.Cell>
 								<Table.Cell class="hidden md:table-cell">
-									{getExtType(ext)}
+									<Badge variant={getExtType(ext) === "Dev Extension" ? "outline" : "secondary"}>
+										{getExtType(ext)}
+									</Badge>
 								</Table.Cell>
 								<Table.Cell class="hidden lg:table-cell">
 									<span class="text-muted-foreground font-mono text-sm">{ext.version}</span>
 								</Table.Cell>
 								<Table.Cell class="text-center">
-									<Switch
-										checked={ext.enabled ?? true}
-										disabled={toggling === ext.kunkun.identifier}
-										onCheckedChange={() => onToggle(ext)}
-									/>
+									<div class="flex justify-center">
+										<Switch
+											checked={ext.enabled ?? true}
+											disabled={toggling === ext.kunkun.identifier}
+											onCheckedChange={() => onToggle(ext)}
+											class={cn(toggling === ext.kunkun.identifier && "opacity-50")}
+										/>
+									</div>
 								</Table.Cell>
 								<Table.Cell class="text-center">
-									<Button
-										variant="destructive"
-										size="icon"
-										disabled={uninstalling === ext.kunkun.identifier}
-										onclick={(e) => {
-											e.stopPropagation()
-											onUninstall(ext)
-										}}
-									>
-										<TrashIcon class="h-4 w-4" />
-									</Button>
+									<div class="flex justify-center">
+										<Button
+											variant="destructive"
+											size="icon"
+											disabled={uninstalling === ext.kunkun.identifier}
+											onclick={(e) => {
+												e.stopPropagation()
+												onUninstall(ext)
+											}}
+											class={cn(uninstalling === ext.kunkun.identifier && "opacity-50")}
+										>
+											{#if uninstalling === ext.kunkun.identifier}
+												<Loader2Icon class="h-4 w-4 animate-spin" />
+											{:else}
+												<TrashIcon class="h-4 w-4" />
+											{/if}
+										</Button>
+									</div>
 								</Table.Cell>
 							</Table.Row>
 						{/each}
@@ -340,35 +529,91 @@
 
 			{#if selectedExt}
 				<div class="w-full lg:w-80">
-					<div class="sticky top-4 rounded-lg border bg-card p-4">
-						<h3 class="mb-3 text-lg font-semibold">{selectedExt.kunkun.name}</h3>
-						<div class="mb-4 flex flex-wrap gap-2">
+					<div class="sticky top-4 flex flex-col gap-4 rounded-lg border bg-card p-4 shadow-sm">
+						<div class="flex items-start justify-between">
+							<h3 class="text-lg font-semibold">{selectedExt.kunkun.name}</h3>
+							<Button
+								variant="ghost"
+								size="icon"
+								class="h-8 w-8"
+								onclick={() => (selectedExt = null)}
+							>
+								<XIcon class="h-4 w-4" />
+							</Button>
+						</div>
+
+						<div class="flex flex-wrap gap-2">
 							<Badge variant={selectedExt.enabled ?? true ? "default" : "secondary"}>
-								{selectedExt.enabled ?? true ? "Enabled" : "Disabled"}
+								{selectedExt.enabled ?? true ? "✓ Enabled" : "✗ Disabled"}
 							</Badge>
 							<Badge variant="outline">v{selectedExt.version}</Badge>
 							{#if getExtType(selectedExt) === "Dev Extension"}
-								<Badge variant="outline">Dev</Badge>
+								<Badge variant="outline" class="border-dashed">Dev</Badge>
 							{/if}
 						</div>
+
 						{#if selectedExt.kunkun.shortDescription}
-							<p class="mb-4 text-sm text-muted-foreground">
+							<p class="text-sm text-muted-foreground">
 								{selectedExt.kunkun.shortDescription}
 							</p>
 						{/if}
-						{#if selectedExt.kunkun.permissions && selectedExt.kunkun.permissions.length > 0}
-							<div class="mt-4">
-								<h4 class="mb-2 text-sm font-medium">Permissions</h4>
-								<div class="max-h-48 overflow-y-auto rounded-md border bg-muted/50 p-2">
+
+						<div class="flex flex-col gap-1 text-xs text-muted-foreground">
+							<div class="flex items-center gap-2">
+								<span class="font-medium">ID:</span>
+								<span class="font-mono">{selectedExt.kunkun.identifier}</span>
+							</div>
+						</div>
+
+						<div class="mt-2">
+							<h4 class="mb-2 flex items-center gap-2 text-sm font-medium">
+								<span>Permissions</span>
+								{#if selectedExt.kunkun.permissions && selectedExt.kunkun.permissions.length > 0}
+									<Badge variant="secondary" class="text-xs">
+										{selectedExt.kunkun.permissions.length}
+									</Badge>
+								{/if}
+							</h4>
+							{#if selectedExt.kunkun.permissions && selectedExt.kunkun.permissions.length > 0}
+								<div class="max-h-64 overflow-y-auto rounded-md border bg-muted/30 p-3">
 									<PermissionInspector permissions={selectedExt.kunkun.permissions} />
 								</div>
-							</div>
-						{:else}
-							<div class="mt-4">
-								<h4 class="mb-2 text-sm font-medium">Permissions</h4>
-								<p class="text-sm text-muted-foreground">No permissions requested.</p>
+							{:else}
+								<div class="rounded-md border border-dashed p-3 text-center text-sm text-muted-foreground">
+									No permissions requested
+								</div>
+							{/if}
+						</div>
+
+						{#if !(selectedExt.enabled ?? true)}
+							<div class="mt-2 rounded-lg border border-orange-200 bg-orange-50 p-3 text-sm text-orange-800 dark:border-orange-900 dark:bg-orange-950/30 dark:text-orange-400">
+								<div class="flex items-center gap-2">
+									<AlertCircleIcon class="h-4 w-4" />
+									<span class="font-medium">This extension is disabled</span>
+								</div>
+								<p class="mt-1 text-xs text-orange-700 dark:text-orange-300">
+									Its commands are hidden from search results. Toggle the switch to enable it.
+								</p>
 							</div>
 						{/if}
+
+						<Button
+							variant={selectedExt.enabled ?? true ? "secondary" : "default"}
+							class="mt-2 w-full gap-2"
+							onclick={() => onToggle(selectedExt)}
+							disabled={toggling === selectedExt.kunkun.identifier}
+						>
+							{#if toggling === selectedExt.kunkun.identifier}
+								<Loader2Icon class="h-4 w-4 animate-spin" />
+								<span>Processing...</span>
+							{:else if selectedExt.enabled ?? true}
+								<XCircleIcon class="h-4 w-4" />
+								<span>Disable Extension</span>
+							{:else}
+								<CheckCircleIcon class="h-4 w-4" />
+								<span>Enable Extension</span>
+							{/if}
+						</Button>
 					</div>
 				</div>
 			{/if}
