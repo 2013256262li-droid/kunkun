@@ -135,6 +135,24 @@ export function deleteExtensionByExtId(extId: number): Promise<void> {
 		.then(() => undefined)
 }
 
+export function updateExtensionEnabled(extId: number, enabled: boolean): Promise<void> {
+	return db
+		.update(schema.extensions)
+		.set({ enabled })
+		.where(orm.eq(schema.extensions.extId, extId))
+		.run()
+		.then(() => undefined)
+}
+
+export function updateExtensionEnabledByIdentifier(identifier: string, enabled: boolean): Promise<void> {
+	return db
+		.update(schema.extensions)
+		.set({ enabled })
+		.where(orm.eq(schema.extensions.identifier, identifier))
+		.run()
+		.then(() => undefined)
+}
+
 /* -------------------------------------------------------------------------- */
 /*                           Extension Command CRUD                           */
 /* -------------------------------------------------------------------------- */

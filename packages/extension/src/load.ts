@@ -83,7 +83,10 @@ export async function loadAllExtensionsFromDb(): Promise<ExtPackageJsonExtra[]> 
 		if (!ext.path) continue
 		try {
 			const extPkgJson = await loadExtensionManifestFromDisk(await join(ext.path, "package.json"))
-			results.push(extPkgJson)
+			results.push({
+				...extPkgJson,
+				enabled: ext.enabled ?? true
+			})
 		} catch (err) {
 			console.error(err)
 			error(`Failed to load extension ${ext.path} from database.`)

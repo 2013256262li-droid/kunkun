@@ -191,7 +191,8 @@ export const ExtPackageJsonExtra = v.object({
 	...{
 		extPath: v.string(),
 		extFolderName: v.string(),
-		apiVersion: v.optional(v.string("API version of the extension"))
+		apiVersion: v.optional(v.string("API version of the extension")),
+		enabled: v.optional(v.boolean("Whether the extension is enabled"), true)
 	}
 })
 
