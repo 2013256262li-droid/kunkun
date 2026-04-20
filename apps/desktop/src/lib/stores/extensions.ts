@@ -28,6 +28,9 @@ function createExtensionsStore(): Writable<ExtPackageJsonExtra[]> & {
 		extras?: { overwritePackageJson?: string }
 	) => Promise<ExtPackageJsonExtra>
 	reloadExtension: (extPath: string) => Promise<void>
+	enableExtension: (identifier: string) => Promise<void>
+	disableExtension: (identifier: string) => Promise<void>
+	toggleExtension: (identifier: string) => Promise<void>
 } {
 	const store = writable<ExtPackageJsonExtra[]>([])
 
@@ -207,6 +210,36 @@ function createExtensionsStore(): Writable<ExtPackageJsonExtra[]> & {
 		)
 	}
 
+	async function enableExtension(identifier: string): Promise<void> {
+		return db.updateExtensionEnabledByIdentifier(identifier, true).then(() => {
+			store.update((exts) =>
+				exts.map((ext) =>
+					ext.kunkun.identifier === identifier ? { ...ext, enabled: true } : ext
+				)
+			)
+		})
+	}
+
+	async function disableExtension(identifier: string): Promise<void> {
+		return db.updateExtensionEnabledByIdentifier(identifier, false).then(() => {
+			store.update((exts) =>
+				exts.map((ext) =>
+					ext.kunkun.identifier === identifier ? { ...ext, enabled: false } : ext
+				)
+			)
+		})
+	}
+
+	async function toggleExtension(identifier: string): Promise<void> {
+		const ext = get(extensions).find((e) => e.kunkun.identifier === identifier)
+		if (!ext) return Promise.resolve()
+		if (ext.enabled ?? true) {
+			return disableExtension(identifier)
+		} else {
+			return enableExtension(identifier)
+		}
+	}
+
 	return {
 		...store,
 		init,
@@ -220,7 +253,10 @@ function createExtensionsStore(): Writable<ExtPackageJsonExtra[]> & {
 		installFromNpmPackageName,
 		uninstallStoreExtensionByIdentifier,
 		uninstallDevExtensionByIdentifier,
-		upgradeStoreExtension
+		upgradeStoreExtension,
+		enableExtension,
+		disableExtension,
+		toggleExtension
 	}
 }
 
@@ -252,24 +288,28 @@ export const devCmdsFuse = new Fuse<StoreExtCmd>([], {
 })
 
 export const storeExtCmds = derived(installedStoreExts, ($exts) => {
-	const cmds = $exts.flatMap((ext) => {
-		return [
-			...(ext.kunkun.customUiCmds ?? []),
-			...(ext.kunkun.templateUiCmds ?? []),
-			...(ext.kunkun.headlessCmds ?? [])
-		].map((cmd) => ({ ...cmd, ext }))
-	})
+	const cmds = $exts
+		.filter((ext) => ext.enabled ?? true)
+		.flatMap((ext) => {
+			return [
+				...(ext.kunkun.customUiCmds ?? []),
+				...(ext.kunkun.templateUiCmds ?? []),
+				...(ext.kunkun.headlessCmds ?? [])
+			].map((cmd) => ({ ...cmd, ext }))
+		})
 	cmdsFuse.setCollection(cmds)
 	return cmds
 })
 export const devStoreExtCmds = derived(devStoreExts, ($exts) => {
-	const cmds = $exts.flatMap((ext) => {
-		return [
-			...(ext.kunkun.customUiCmds ?? []),
-			...(ext.kunkun.templateUiCmds ?? []),
-			...(ext.kunkun.headlessCmds ?? [])
-		].map((cmd) => ({ ...cmd, ext }))
-	})
+	const cmds = $exts
+		.filter((ext) => ext.enabled ?? true)
+		.flatMap((ext) => {
+			return [
+				...(ext.kunkun.customUiCmds ?? []),
+				...(ext.kunkun.templateUiCmds ?? []),
+				...(ext.kunkun.headlessCmds ?? [])
+			].map((cmd) => ({ ...cmd, ext }))
+		})
 	devCmdsFuse.setCollection(cmds)
 	return cmds
 })
