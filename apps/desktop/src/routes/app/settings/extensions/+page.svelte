@@ -11,7 +11,7 @@
 		type ExtensionStatusFilter,
 		type ExtensionTypeFilter
 	} from "@/stores"
-	import { ExtPackageJsonExtra } from "@kksh/api/models"
+	import type { ExtPackageJsonExtra, KunkunExtManifest } from "@kksh/api/models"
 	import * as extAPI from "@kksh/extension"
 	import { Badge, Button, Input, Select, Switch, Table } from "@kksh/svelte5"
 	import { PermissionInspector } from "@kksh/ui/extension"
@@ -30,7 +30,85 @@
 	} from "lucide-svelte"
 	import { onMount, tick } from "svelte"
 	import { toast } from "svelte-sonner"
-	import { derived, get } from "svelte/store"
+	import { derived, get, writable, type Writable } from "svelte/store"
+
+	const IS_IN_TAURI =
+		typeof window !== "undefined" && (window as any).__TAURI_INTERNALS__ !== undefined
+
+	function createMockExtension(
+		id: string,
+		name: string,
+		version: string,
+		isDev: boolean,
+		enabled: boolean,
+		hasPermissions: boolean = true
+	): ExtPackageJsonExtra {
+		const identifier = isDev ? `dev.${id}` : `com.kunkun.${id}`
+		return {
+			name: identifier,
+			version,
+			license: "MIT",
+			kunkun: {
+				name,
+				shortDescription: `A ${isDev ? "development" : "store"} extension for Kunkun`,
+				longDescription: `This is a ${isDev ? "development" : "store"} extension that provides various features.`,
+				identifier,
+				icon: {
+					type: "emoji",
+					value: isDev ? "🔧" : "📦"
+				},
+				permissions: hasPermissions
+					? [
+							{ name: "clipboard-all" },
+							{ name: "fs-read", scope: { type: "user-downloads" } }
+						]
+					: [],
+				demoImages: [],
+				customUiCmds: [
+					{
+						main: "index.html",
+						dist: "dist",
+						devMain: "http://localhost:5173/",
+						name: `${name} Main Command`,
+						description: `Main command for ${name}`,
+						cmds: [{ type: "text", value: id }]
+					}
+				]
+			} as KunkunExtManifest,
+			extPath: isDev ? `/home/user/dev/${id}` : `/home/user/.kunkun/extensions/${identifier}`,
+			extFolderName: id,
+			enabled
+		} as ExtPackageJsonExtra
+	}
+
+	const mockExtensions: ExtPackageJsonExtra[] = [
+		createMockExtension("clipboard-manager", "Clipboard Manager", "1.2.0", false, true),
+		createMockExtension("color-picker", "Color Picker", "2.0.1", false, true),
+		createMockExtension("file-converter", "File Converter", "1.5.0", false, false),
+		createMockExtension("weather", "Weather Widget", "3.1.0", false, true),
+		createMockExtension("my-plugin", "My Plugin", "0.1.0", true, true),
+		createMockExtension("test-extension", "Test Extension", "0.0.1", true, false)
+	]
+
+	let mockExtensionsStore: Writable<ExtPackageJsonExtra[]> | null = null
+
+	function getMockExtensionsStore() {
+		if (!mockExtensionsStore) {
+			mockExtensionsStore = writable(mockExtensions.map((e) => ({ ...e })))
+		}
+		return mockExtensionsStore
+	}
+
+	const mockInstalledStoreExts = derived(getMockExtensionsStore(), ($exts) =>
+		$exts.filter((e) => !e.kunkun.identifier.startsWith("dev."))
+	)
+
+	const mockDevStoreExts = derived(getMockExtensionsStore(), ($exts) =>
+		$exts.filter((e) => e.kunkun.identifier.startsWith("dev."))
+	)
+
+	const effectiveInstalledStoreExts = IS_IN_TAURI ? installedStoreExts : mockInstalledStoreExts
+	const effectiveDevStoreExts = IS_IN_TAURI ? devStoreExts : mockDevStoreExts
 
 	let uninstalling = $state<string | null>(null)
 	let toggling = $state<string | null>(null)
@@ -74,7 +152,7 @@
 	})
 
 	const allExtensions = derived(
-		[installedStoreExts, devStoreExts],
+		[effectiveInstalledStoreExts, effectiveDevStoreExts],
 		([$installed, $dev]) => {
 			return [...$installed, ...$dev]
 		}
@@ -86,15 +164,9 @@
 			let result = [...$exts]
 
 			if ($filters.typeFilter === ExtensionTypeFilterEnum.Store) {
-				const extContainerPath = get(appConfig).extensionsInstallDir
-				if (extContainerPath) {
-					result = result.filter((ext) => !extAPI.isExtPathInDev(extContainerPath, ext.extPath))
-				}
+				result = result.filter((ext) => !ext.kunkun.identifier.startsWith("dev."))
 			} else if ($filters.typeFilter === ExtensionTypeFilterEnum.Dev) {
-				const extContainerPath = get(appConfig).extensionsInstallDir
-				if (extContainerPath) {
-					result = result.filter((ext) => extAPI.isExtPathInDev(extContainerPath, ext.extPath))
-				}
+				result = result.filter((ext) => ext.kunkun.identifier.startsWith("dev."))
 			}
 
 			if ($filters.statusFilter === ExtensionStatusFilterEnum.Enabled) {
@@ -118,8 +190,7 @@
 	)
 
 	function getExtType(ext: ExtPackageJsonExtra): "Dev Extension" | "Extension" {
-		const extContainerPath = get(appConfig).extensionsInstallDir
-		if (extContainerPath && extAPI.isExtPathInDev(extContainerPath, ext.extPath)) {
+		if (ext.kunkun.identifier.startsWith("dev.")) {
 			return "Dev Extension"
 		}
 		return "Extension"
@@ -150,7 +221,19 @@
 		const extName = ext.kunkun.name
 
 		try {
-			await extensions.toggleExtension(identifier)
+			if (IS_IN_TAURI) {
+				await extensions.toggleExtension(identifier)
+			} else {
+				const store = getMockExtensionsStore()
+				store.update((exts) =>
+					exts.map((e) =>
+						e.kunkun.identifier === identifier ? { ...e, enabled: !wasEnabled } : e
+					)
+				)
+				if (selectedExt?.kunkun.identifier === identifier) {
+					selectedExt = { ...selectedExt, enabled: !wasEnabled }
+				}
+			}
 			lastAction = {
 				type: wasEnabled ? "disabled" : "enabled",
 				extName
@@ -172,7 +255,9 @@
 		} catch (err) {
 			const msg = err instanceof Error ? err.message : "Unknown error"
 			toast.error("Failed to toggle extension", { description: msg })
-			logError(`Fail to toggle extension (${identifier}): ${err}`)
+			if (IS_IN_TAURI) {
+				logError(`Fail to toggle extension (${identifier}): ${err}`)
+			}
 		} finally {
 			toggling = null
 		}
@@ -181,30 +266,36 @@
 	async function onUninstall(ext: ExtPackageJsonExtra) {
 		const identifier = ext.kunkun.identifier
 		uninstalling = identifier
-		const extContainerPath = get(appConfig).extensionsInstallDir
-		const isDev = extContainerPath && extAPI.isExtPathInDev(extContainerPath, ext.extPath)
+		const extName = ext.kunkun.name
 
-		const uninstallFunc = isDev
-			? extensions.uninstallDevExtensionByIdentifier
-			: extensions.uninstallStoreExtensionByIdentifier
+		try {
+			if (IS_IN_TAURI) {
+				const extContainerPath = get(appConfig).extensionsInstallDir
+				const isDev = extContainerPath && extAPI.isExtPathInDev(extContainerPath, ext.extPath)
+				const uninstallFunc = isDev
+					? extensions.uninstallDevExtensionByIdentifier
+					: extensions.uninstallStoreExtensionByIdentifier
+				await uninstallFunc(identifier)
+			} else {
+				const store = getMockExtensionsStore()
+				store.update((exts) => exts.filter((e) => e.kunkun.identifier !== identifier))
+			}
 
-		return uninstallFunc(identifier)
-			.then((uninstalledExt) => {
-				toast.success(`${uninstalledExt.name} Uninstalled`, {
-					description: "Extension has been removed from your system."
-				})
-				if (selectedExt?.kunkun.identifier === identifier) {
-					selectedExt = null
-				}
+			toast.success(`${extName} Uninstalled`, {
+				description: "Extension has been removed from your system."
 			})
-			.catch((err) => {
-				const msg = err instanceof Error ? err.message : "Unknown error"
-				toast.error("Fail to uninstall extension", { description: msg })
+			if (selectedExt?.kunkun.identifier === identifier) {
+				selectedExt = null
+			}
+		} catch (err) {
+			const msg = err instanceof Error ? err.message : "Unknown error"
+			toast.error("Fail to uninstall extension", { description: msg })
+			if (IS_IN_TAURI) {
 				logError(`Fail to uninstall store extension (${identifier}): ${err}`)
-			})
-			.finally(() => {
-				uninstalling = null
-			})
+			}
+		} finally {
+			uninstalling = null
+		}
 	}
 
 	function clearSearch() {
@@ -223,7 +314,11 @@
 		loading = true
 		loadError = null
 		try {
-			await extensions.init()
+			if (IS_IN_TAURI) {
+				await extensions.init()
+			} else {
+				mockExtensionsStore = null
+			}
 			await extensionFilters.init()
 			searchInput = $extensionFilters.searchTerm
 		} catch (err) {
@@ -293,16 +388,14 @@
 			}}
 		>
 			<Select.Trigger class="w-full sm:w-36">
-				<div class="flex items-center gap-2">
-					{@const StatusIcon =
-						statusFilterOptions.find((o) => o.value === $extensionFilters.statusFilter)
-							?.icon ?? PackageIcon}
-					<StatusIcon class="h-4 w-4" />
-					<span>
-						{statusFilterOptions.find((o) => o.value === $extensionFilters.statusFilter)?.label ??
-							"Status"}
-					</span>
-				</div>
+				{#each statusFilterOptions as option}
+					{#if option.value === $extensionFilters.statusFilter}
+						<div class="flex items-center gap-2">
+							<option.icon class="h-4 w-4" />
+							<span>{option.label}</span>
+						</div>
+					{/if}
+				{/each}
 			</Select.Trigger>
 			<Select.Content>
 				<Select.Group>

@@ -1,11 +1,16 @@
-import { getExtensionsFolder, IS_IN_TAURI } from "@/constants"
-import * as path from "@tauri-apps/api/path"
-import { error } from "@tauri-apps/plugin-log"
-import { setStoreCollectionPath } from "@tauri-store/svelte"
 import type { LayoutLoad } from "./$types"
 
+const IS_IN_TAURI =
+	typeof window !== "undefined" && (window as any).__TAURI_INTERNALS__ !== undefined
+
 export const load: LayoutLoad = async () => {
-	const appDataPath = await path.appDataDir()
-	await setStoreCollectionPath(await path.join(appDataPath, "kk-config"))
-	return { extsInstallDir: IS_IN_TAURI ? await getExtensionsFolder() : "", appDataPath }
+	if (IS_IN_TAURI) {
+		const { getExtensionsFolder, IS_IN_TAURI: _ } = await import("@/constants")
+		const path = await import("@tauri-apps/api/path")
+		const { setStoreCollectionPath } = await import("@tauri-store/svelte")
+		const appDataPath = await path.appDataDir()
+		await setStoreCollectionPath(await path.join(appDataPath, "kk-config"))
+		return { extsInstallDir: await getExtensionsFolder(), appDataPath }
+	}
+	return { extsInstallDir: "", appDataPath: "" }
 }

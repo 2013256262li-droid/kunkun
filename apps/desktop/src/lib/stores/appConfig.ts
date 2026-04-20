@@ -1,14 +1,11 @@
-import { getExtensionsFolder } from "@/constants"
 import type { SearchPath } from "@kksh/api/models"
 import { updateTheme, type ThemeConfig } from "@kksh/svelte5"
-import { LoadingAnimation, PersistedAppConfig, type AppConfigState } from "@kksh/types"
-import { debug, error, info } from "@tauri-apps/plugin-log"
-import * as os from "@tauri-apps/plugin-os"
-import { load } from "@tauri-apps/plugin-store"
-import { Store } from "@tauri-store/svelte"
+import { LoadingAnimation, type AppConfigState } from "@kksh/types"
 import { toast } from "svelte-sonner"
-import { get, writable } from "svelte/store"
-import * as v from "valibot"
+import { get, writable, type Writable } from "svelte/store"
+
+const IS_IN_TAURI =
+	typeof window !== "undefined" && (window as any).__TAURI_INTERNALS__ !== undefined
 
 export const defaultAppConfig: AppConfigState = {
 	isInitialized: false,
@@ -45,65 +42,182 @@ interface AppConfigAPI {
 	setLanguage: (language: string) => void
 	addAppSearchPath: (appSearchPath: SearchPath) => void
 	removeAppSearchPath: (appSearchPath: SearchPath) => void
+	subscribe: Writable<AppConfigState>["subscribe"]
 }
 
-class AppConfigStore extends Store<AppConfigState> implements AppConfigAPI {
+class MockAppConfigStore implements AppConfigAPI {
+	private store: Writable<AppConfigState>
+
 	constructor() {
-		super("app-config", defaultAppConfig, {
-			saveOnChange: true
-		})
-		this.start().catch((err) => {
-			error("Failed to start app config store", err)
-			toast.error("Failed to start app config store", { description: err.message })
-		})
+		this.store = writable({ ...defaultAppConfig })
 	}
+
 	async init() {
-		debug("Initializing app config")
-		const extensionsInstallDir = await getExtensionsFolder()
-		this.update((config) => ({
+		this.store.update((config) => ({
 			...config,
 			isInitialized: true,
-			platform: os.platform(),
-			extensionsInstallDir
+			platform: "windows"
 		}))
 		appConfigLoaded.set(true)
 	}
 
+	subscribe(
+		run: (value: AppConfigState) => void,
+		invalidate?: (value?: AppConfigState) => void
+	) {
+		return this.store.subscribe(run, invalidate)
+	}
+
 	get() {
-		return get(this)
+		return get(this.store)
 	}
+
 	setTheme(theme: ThemeConfig) {
-		this.update((config) => ({ ...config, theme }))
+		this.store.update((config) => ({ ...config, theme }))
 	}
+
 	setDevExtensionPath(devExtensionPath: string | null) {
-		info(`setDevExtensionPath ${devExtensionPath}`)
-		this.update((config) => ({ ...config, devExtensionPath }))
+		this.store.update((config) => ({ ...config, devExtensionPath }))
 	}
+
 	setTriggerHotkey(triggerHotkey: string[]) {
-		this.update((config) => ({ ...config, triggerHotkey }))
+		this.store.update((config) => ({ ...config, triggerHotkey }))
 	}
+
 	setOnBoarded(onBoarded: boolean) {
-		this.update((config) => ({ ...config, onBoarded }))
+		this.store.update((config) => ({ ...config, onBoarded }))
 	}
+
 	setLanguage(language: string) {
-		this.update((config) => ({ ...config, language }))
+		this.store.update((config) => ({ ...config, language }))
 	}
+
 	addAppSearchPath(appSearchPath: SearchPath) {
-		this.update((config) => ({
+		this.store.update((config) => ({
 			...config,
 			appSearchPaths: [...config.appSearchPaths, appSearchPath]
 		}))
 	}
+
 	removeAppSearchPath(appSearchPath: SearchPath) {
-		this.update((config) => ({
+		this.store.update((config) => ({
 			...config,
 			appSearchPaths: config.appSearchPaths.filter((path) => path.path !== appSearchPath.path)
 		}))
 	}
-	setLoadingAnimation(loadingAnimation: LoadingAnimation) {
-		this.update((config) => ({ ...config, loadingAnimation }))
-	}
 }
 
-// export const appConfig = createAppConfig()
-export const appConfig = new AppConfigStore()
+async function createRealAppConfigStore(): Promise<AppConfigAPI> {
+	const { getExtensionsFolder } = await import("@/constants")
+	const { debug, error, info } = await import("@tauri-apps/plugin-log")
+	const os = await import("@tauri-apps/plugin-os")
+	const { Store } = await import("@tauri-store/svelte")
+
+	class RealAppConfigStore extends Store<AppConfigState> implements AppConfigAPI {
+		constructor() {
+			super("app-config", defaultAppConfig, {
+				saveOnChange: true
+			})
+			this.start().catch((err) => {
+				error("Failed to start app config store", err)
+				toast.error("Failed to start app config store", { description: err.message })
+			})
+		}
+		async init() {
+			debug("Initializing app config")
+			const extensionsInstallDir = await getExtensionsFolder()
+			this.update((config) => ({
+				...config,
+				isInitialized: true,
+				platform: os.platform(),
+				extensionsInstallDir
+			}))
+			appConfigLoaded.set(true)
+		}
+
+		get() {
+			return get(this)
+		}
+		setTheme(theme: ThemeConfig) {
+			this.update((config) => ({ ...config, theme }))
+		}
+		setDevExtensionPath(devExtensionPath: string | null) {
+			info(`setDevExtensionPath ${devExtensionPath}`)
+			this.update((config) => ({ ...config, devExtensionPath }))
+		}
+		setTriggerHotkey(triggerHotkey: string[]) {
+			this.update((config) => ({ ...config, triggerHotkey }))
+		}
+		setOnBoarded(onBoarded: boolean) {
+			this.update((config) => ({ ...config, onBoarded }))
+		}
+		setLanguage(language: string) {
+			this.update((config) => ({ ...config, language }))
+		}
+		addAppSearchPath(appSearchPath: SearchPath) {
+			this.update((config) => ({
+				...config,
+				appSearchPaths: [...config.appSearchPaths, appSearchPath]
+			}))
+		}
+		removeAppSearchPath(appSearchPath: SearchPath) {
+			this.update((config) => ({
+				...config,
+				appSearchPaths: config.appSearchPaths.filter((path) => path.path !== appSearchPath.path)
+			}))
+		}
+		setLoadingAnimation(loadingAnimation: LoadingAnimation) {
+			this.update((config) => ({ ...config, loadingAnimation }))
+		}
+	}
+
+	return new RealAppConfigStore()
+}
+
+let appConfigInstance: AppConfigAPI | null = null
+
+function getAppConfig(): AppConfigAPI {
+	if (!appConfigInstance) {
+		if (IS_IN_TAURI) {
+			createRealAppConfigStore().then((store) => {
+				appConfigInstance = store
+			})
+		} else {
+			appConfigInstance = new MockAppConfigStore()
+		}
+	}
+	return appConfigInstance!
+}
+
+export const appConfig = {
+	get init() {
+		return getAppConfig().init
+	},
+	get get() {
+		return getAppConfig().get
+	},
+	get setTheme() {
+		return getAppConfig().setTheme
+	},
+	get setDevExtensionPath() {
+		return getAppConfig().setDevExtensionPath
+	},
+	get setTriggerHotkey() {
+		return getAppConfig().setTriggerHotkey
+	},
+	get setOnBoarded() {
+		return getAppConfig().setOnBoarded
+	},
+	get setLanguage() {
+		return getAppConfig().setLanguage
+	},
+	get addAppSearchPath() {
+		return getAppConfig().addAppSearchPath
+	},
+	get removeAppSearchPath() {
+		return getAppConfig().removeAppSearchPath
+	},
+	get subscribe() {
+		return getAppConfig().subscribe
+	}
+} as AppConfigAPI
